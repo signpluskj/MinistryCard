@@ -57,6 +57,7 @@ const deleteCardInSupabase = async (areaId, cardNumber) => {
         area_id: String(card.area_id),
         card_number: String(card.card_number),
         address: card.address,
+        detail_address: card.detail_address,
         town: card.town,
         memo: card.memo,
         deleted_at: new Date().toISOString()
@@ -79,6 +80,409 @@ const deleteCardInSupabase = async (areaId, cardNumber) => {
   }
 
   return { success: true };
+};
+
+const fetchCardsForAreasInSupabase = async (areaIds) => {
+  if (!supabaseClient) throw new Error("Supabase 클라이언트가 초기화되지 않았습니다.");
+  const uniqueAreas = Array.from(new Set((areaIds || []).map((a) => String(a || "").trim()).filter(Boolean)));
+  if (!uniqueAreas.length) return [];
+
+  const allRows = [];
+  const pageSize = 1000;
+  let from = 0;
+  while (true) {
+    const { data, error } = await supabaseClient
+      .from("cards")
+      .select("id, area_id, card_number, town, address, detail_address, memo, revisit, study, six_months, banned")
+      .in("area_id", uniqueAreas)
+      .range(from, from + pageSize - 1);
+    if (error) throw error;
+    const rows = data || [];
+    allRows.push(...rows);
+    if (rows.length < pageSize) break;
+    from += pageSize;
+  }
+  return allRows;
+};
+
+const fetchAllVisitsForCardInSupabase = async (areaId, cardNumber) => {
+  if (!supabaseClient) throw new Error("Supabase 클라이언트가 초기화되지 않았습니다.");
+  const allRows = [];
+  const pageSize = 1000;
+  let from = 0;
+  while (true) {
+    const { data, error } = await supabaseClient
+      .from("visits")
+      .select("id, area_id, card_number, visit_date, worker")
+      .eq("area_id", String(areaId))
+      .eq("card_number", String(cardNumber))
+      .range(from, from + pageSize - 1);
+    if (error) throw error;
+    const rows = data || [];
+    allRows.push(...rows);
+    if (rows.length < pageSize) break;
+    from += pageSize;
+  }
+  return allRows;
+};
+
+const ensureAreasExistInSupabase = async (areaIds) => {
+  if (!supabaseClient) return;
+  const uniqueAreas = Array.from(new Set((areaIds || []).map((a) => String(a || "").trim()).filter(Boolean)));
+  if (!uniqueAreas.length) return;
+
+  const { data: existing, error: selErr } = await supabaseClient
+    .from("areas")
+    .select("area_id")
+    .in("area_id", uniqueAreas);
+  if (selErr) {
+    console.warn("Could not verify areas existence:", selErr);
+    return;
+  }
+  const existingSet = new Set((existing || []).map((r) => String(r.area_id)));
+  const missing = uniqueAreas.filter((a) => !existingSet.has(a)).map((a) => ({ area_id: a }));
+  if (missing.length > 0) {
+    const { error: insErr } = await supabaseClient
+      .from("areas")
+      .upsert(missing, { onConflict: "area_id", ignoreDuplicates: true });
+    if (insErr) {
+      console.warn("Could not auto-create missing area rows:", insErr);
+    }
+  }
+};
+
+const executeCardNumberPlanInSupabase = async ({
+  steps = [],
+  insertNewCard = null,
+  primaryCardUpdates = null,
+  freshCards = null,
+  onProgress = null
+}) => {
+  if (!supabaseClient) throw new Error("Supabase 클라이언트가 초기화되지 않았습니다.");
+
+  const makeKey = (a, c) => `${String(a)}::${String(c)}`;
+  const involvedAreas = new Set();
+  steps.forEach((s) => {
+    if (s.fromArea) involvedAreas.add(String(s.fromArea));
+    if (s.toArea) involvedAreas.add(String(s.toArea));
+  });
+  if (insertNewCard && insertNewCard.area_id) {
+    involvedAreas.add(String(insertNewCard.area_id));
+  }
+
+  const dbCards = freshCards || (await fetchCardsForAreasInSupabase(Array.from(involvedAreas)));
+  const dbCardMap = new Map(dbCards.map((c) => [makeKey(c.area_id, c.card_number), c]));
+
+  // 1. 사전 시뮬레이션: 모든 이동 단계와 신규 삽입에 cards 유니크 충돌이 없는지 검증
+  const simSet = new Set(dbCardMap.keys());
+  const originTracker = new Map(); // currentKey -> { origArea, origCard }
+  dbCards.forEach((c) => {
+    originTracker.set(makeKey(c.area_id, c.card_number), {
+      origArea: String(c.area_id),
+      origCard: String(c.card_number)
+    });
+  });
+
+  const initialSourceKeys = new Set();
+  for (const step of steps) {
+    const fromKey = makeKey(step.fromArea, step.fromCard);
+    const toKey = makeKey(step.toArea, step.toCard);
+    if (!simSet.has(fromKey)) {
+      throw new Error(`원본 카드(${step.fromArea} - ${step.fromCard})를 찾을 수 없습니다. 새로고침 후 다시 시도해 주세요.`);
+    }
+    if (simSet.has(toKey)) {
+      throw new Error(`대상 카드번호(${step.toArea} - ${step.toCard})가 이미 존재하여 변경할 수 없습니다.`);
+    }
+    if (dbCardMap.has(fromKey)) {
+      initialSourceKeys.add(fromKey);
+    }
+    simSet.delete(fromKey);
+    simSet.add(toKey);
+    const origin = originTracker.get(fromKey);
+    originTracker.delete(fromKey);
+    if (origin) originTracker.set(toKey, origin);
+  }
+
+  if (insertNewCard) {
+    const insertKey = makeKey(insertNewCard.area_id, insertNewCard.card_number);
+    if (simSet.has(insertKey)) {
+      throw new Error(`이미 존재하는 카드번호입니다. (${insertNewCard.area_id} - ${insertNewCard.card_number})`);
+    }
+  }
+
+  // 2. 새로 점유되는 최종 대상 번호에 고아 방문내역(삭제된 카드 등)과 유니크 키 충돌이 있는지 사전 검증
+  const newlyOccupiedDestinations = [];
+  for (const [finalKey, origin] of originTracker.entries()) {
+    const origKey = makeKey(origin.origArea, origin.origCard);
+    if (finalKey !== origKey && !initialSourceKeys.has(finalKey)) {
+      const sepIdx = finalKey.indexOf("::");
+      const dstArea = finalKey.slice(0, sepIdx);
+      const dstCard = finalKey.slice(sepIdx + 2);
+      newlyOccupiedDestinations.push({ dstArea, dstCard, origArea: origin.origArea, origCard: origin.origCard });
+    }
+  }
+
+  for (const item of newlyOccupiedDestinations) {
+    const destVisits = await fetchAllVisitsForCardInSupabase(item.dstArea, item.dstCard);
+    if (destVisits.length > 0) {
+      const srcVisits = await fetchAllVisitsForCardInSupabase(item.origArea, item.origCard);
+      const destKeySet = new Set(
+        destVisits.map((v) => `${String(v.visit_date || "")}::${String(v.worker || "")}`)
+      );
+      const conflict = srcVisits.find((v) =>
+        destKeySet.has(`${String(v.visit_date || "")}::${String(v.worker || "")}`)
+      );
+      if (conflict) {
+        throw new Error(
+          `대상 번호(${item.dstArea} - ${item.dstCard})에 이전 방문내역(${conflict.visit_date}, ${conflict.worker || "미기재"})과 동일한 기록이 남아 있어 번호를 변경할 수 없습니다.`
+        );
+      }
+    }
+  }
+
+  // 3. 대상 구역이 areas 테이블에 존재하도록 보장
+  const targetAreas = new Set();
+  steps.forEach((s) => {
+    if (s.toArea) targetAreas.add(String(s.toArea));
+  });
+  if (insertNewCard && insertNewCard.area_id) {
+    targetAreas.add(String(insertNewCard.area_id));
+  }
+  await ensureAreasExistInSupabase(Array.from(targetAreas));
+
+  // 롤백 시 복원할 원본 기본 카드 필드 보관
+  let primaryOriginBackup = null;
+  if (primaryCardUpdates) {
+    const primaryStep = steps.find((s) => s.isPrimary);
+    if (primaryStep) {
+      const finalKey = makeKey(primaryStep.toArea, primaryStep.toCard);
+      const origin = originTracker.get(finalKey);
+      if (origin) {
+        const origCardRow = dbCardMap.get(makeKey(origin.origArea, origin.origCard));
+        if (origCardRow) {
+          primaryOriginBackup = {
+            town: origCardRow.town,
+            address: origCardRow.address,
+            detail_address: origCardRow.detail_address,
+            memo: origCardRow.memo,
+            revisit: origCardRow.revisit,
+            study: origCardRow.study,
+            six_months: origCardRow.six_months,
+            banned: origCardRow.banned
+          };
+        }
+      }
+    }
+  }
+
+  // 4. 단계별 실행 (cards + visits 함께 이동, 오류 시 역순 자동 롤백)
+  const completedSteps = [];
+  const totalOps = steps.length + (insertNewCard ? 1 : 0);
+
+  try {
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i];
+      if (typeof onProgress === "function") {
+        onProgress(`구역카드 및 방문내역 번호 변경 중... (${i + 1}/${totalOps})`);
+      }
+
+      const cardUpdatePayload = {
+        area_id: String(step.toArea),
+        card_number: String(step.toCard)
+      };
+      if (step.isPrimary && primaryCardUpdates) {
+        Object.assign(cardUpdatePayload, primaryCardUpdates);
+      }
+
+      const { error: cardErr } = await supabaseClient
+        .from("cards")
+        .update(cardUpdatePayload)
+        .eq("area_id", String(step.fromArea))
+        .eq("card_number", String(step.fromCard));
+
+      if (cardErr) throw cardErr;
+
+      const { error: visitErr } = await supabaseClient
+        .from("visits")
+        .update({
+          area_id: String(step.toArea),
+          card_number: String(step.toCard)
+        })
+        .eq("area_id", String(step.fromArea))
+        .eq("card_number", String(step.fromCard));
+
+      if (visitErr) {
+        // 방금 변경한 cards 행 즉시 원복
+        const revertPayload = {
+          area_id: String(step.fromArea),
+          card_number: String(step.fromCard)
+        };
+        if (step.isPrimary && primaryOriginBackup) {
+          Object.assign(revertPayload, primaryOriginBackup);
+        }
+        await supabaseClient
+          .from("cards")
+          .update(revertPayload)
+          .eq("area_id", String(step.toArea))
+          .eq("card_number", String(step.toCard));
+        throw visitErr;
+      }
+
+      completedSteps.push(step);
+    }
+
+    if (insertNewCard) {
+      if (typeof onProgress === "function") {
+        onProgress(`새 구역카드 저장 중... (${totalOps}/${totalOps})`);
+      }
+      const { error: insErr } = await supabaseClient
+        .from("cards")
+        .insert(insertNewCard);
+      if (insErr) throw insErr;
+    }
+
+    return {
+      success: true,
+      movedCount: steps.filter((s) => !s.isTempPark).length
+    };
+  } catch (err) {
+    // 부분 완료된 단계 역순 롤백
+    if (completedSteps.length > 0) {
+      if (typeof onProgress === "function") {
+        onProgress("오류가 발생하여 이전 상태로 되돌리는 중...");
+      }
+      for (let j = completedSteps.length - 1; j >= 0; j--) {
+        const s = completedSteps[j];
+        try {
+          const revertCardPayload = {
+            area_id: String(s.fromArea),
+            card_number: String(s.fromCard)
+          };
+          if (s.isPrimary && primaryOriginBackup) {
+            Object.assign(revertCardPayload, primaryOriginBackup);
+          }
+          await supabaseClient
+            .from("cards")
+            .update(revertCardPayload)
+            .eq("area_id", String(s.toArea))
+            .eq("card_number", String(s.toCard));
+
+          await supabaseClient
+            .from("visits")
+            .update({
+              area_id: String(s.fromArea),
+              card_number: String(s.fromCard)
+            })
+            .eq("area_id", String(s.toArea))
+            .eq("card_number", String(s.toCard));
+        } catch (rollbackErr) {
+          console.error("Card rename rollback failed for step:", s, rollbackErr);
+        }
+      }
+    }
+    throw err;
+  }
+};
+
+const saveCardWithNumberManagementInSupabase = async ({
+  isNew,
+  oldArea = "",
+  oldCard = "",
+  targetArea,
+  targetCard,
+  fields,
+  autoShift = false,
+  collisionMode = "none",
+  onProgress = null
+}) => {
+  if (!supabaseClient) throw new Error("Supabase 클라이언트가 초기화되지 않았습니다.");
+
+  const dstArea = String(targetArea || "").trim();
+  const dstCard = String(targetCard || "").trim();
+  const srcArea = String(oldArea || "").trim();
+  const srcCard = String(oldCard || "").trim();
+
+  if (!dstArea || !dstCard) {
+    throw new Error("구역번호와 카드번호를 모두 입력해 주세요.");
+  }
+
+  // Case 1: 기존 카드의 일반 정보만 수정 (구역번호/카드번호 변경 없음)
+  if (!isNew && srcArea === dstArea && srcCard === dstCard) {
+    if (typeof onProgress === "function") onProgress("구역카드를 저장하는 중...");
+    const { error } = await supabaseClient
+      .from("cards")
+      .update(fields)
+      .eq("area_id", srcArea)
+      .eq("card_number", srcCard);
+    if (error) throw error;
+    return { success: true, shiftedCount: 0, numberChanged: false };
+  }
+
+  // 최신 DB 카드 목록 조회 (동시 수정 방지)
+  const areasToFetch = isNew ? [dstArea] : [srcArea, dstArea];
+  const freshCards = await fetchCardsForAreasInSupabase(areasToFetch);
+
+  if (isNew) {
+    const plan = buildInsertCardShiftPlan(freshCards, dstArea, dstCard);
+    if (plan.exactExists && !autoShift) {
+      throw new Error(`이미 존재하는 카드번호입니다. (${dstArea} - ${dstCard})`);
+    }
+    if (autoShift && !plan.canShift) {
+      throw new Error(plan.reason || "자동 번호 밀기를 진행할 수 없습니다.");
+    }
+
+    const insertPayload = {
+      area_id: dstArea,
+      card_number: dstCard,
+      ...fields,
+      meet: false,
+      absent: false
+    };
+
+    const steps = autoShift ? plan.steps : [];
+    await executeCardNumberPlanInSupabase({
+      steps,
+      insertNewCard: insertPayload,
+      primaryCardUpdates: null,
+      freshCards,
+      onProgress
+    });
+
+    return {
+      success: true,
+      shiftedCount: steps.length,
+      numberChanged: steps.length > 0
+    };
+  }
+
+  // Case 2: 기존 카드의 구역번호 또는 카드번호 변경
+  const movePlan = buildEditCardMovePlan(
+    freshCards,
+    srcArea,
+    srcCard,
+    dstArea,
+    dstCard,
+    collisionMode
+  );
+
+  if (!movePlan.valid) {
+    throw new Error(movePlan.reason || "카드번호를 변경할 수 없습니다.");
+  }
+
+  await executeCardNumberPlanInSupabase({
+    steps: movePlan.steps,
+    insertNewCard: null,
+    primaryCardUpdates: fields,
+    freshCards,
+    onProgress
+  });
+
+  return {
+    success: true,
+    shiftedCount: Math.max(0, movePlan.displayChanges.length - 1),
+    numberChanged: true,
+    displayChanges: movePlan.displayChanges
+  };
 };
 
 const deleteVolunteerWeekFromSupabase = async (weekStart) => {
@@ -290,13 +694,32 @@ const restoreDeletedCardInSupabase = async (areaId, cardNumber) => {
   if (selectError) throw selectError;
 
   if (deletedCard) {
+    const { data: existingActive, error: activeCheckErr } = await supabaseClient
+      .from("cards")
+      .select("id")
+      .eq("area_id", String(deletedCard.area_id))
+      .eq("card_number", String(deletedCard.card_number))
+      .maybeSingle();
+
+    if (activeCheckErr) throw activeCheckErr;
+    if (existingActive) {
+      throw new Error(
+        `이미 사용 중인 카드번호(${deletedCard.area_id} - ${deletedCard.card_number})가 있어 바로 복원할 수 없습니다.`
+      );
+    }
+
+    await ensureAreasExistInSupabase([String(deletedCard.area_id)]);
+
     const { error: insertError } = await supabaseClient
       .from("cards")
-      .upsert({
+      .insert({
         area_id: String(deletedCard.area_id),
         card_number: String(deletedCard.card_number),
-        address: deletedCard.address
-      }, { onConflict: "area_id, card_number" });
+        address: deletedCard.address,
+        detail_address: deletedCard.detail_address,
+        town: deletedCard.town,
+        memo: deletedCard.memo
+      });
 
     if (insertError) throw insertError;
 
@@ -310,6 +733,28 @@ const restoreDeletedCardInSupabase = async (areaId, cardNumber) => {
   }
 
   return { success: true };
+};
+
+const fetchAllRowsFromSupabase = async (tableName, options = {}) => {
+  if (!supabaseClient) throw new Error("Supabase 클라이언트가 초기화되지 않았습니다.");
+  const pageSize = 1000;
+  const maxRows = options.maxRows || Infinity;
+  const allRows = [];
+  let from = 0;
+  while (allRows.length < maxRows) {
+    const fetchCount = Math.min(pageSize, maxRows - allRows.length);
+    let query = supabaseClient.from(tableName).select("*");
+    if (options.orderColumn) {
+      query = query.order(options.orderColumn, { ascending: Boolean(options.ascending) });
+    }
+    const { data, error } = await query.range(from, from + fetchCount - 1);
+    if (error) throw error;
+    const rows = data || [];
+    allRows.push(...rows);
+    if (rows.length < fetchCount) break;
+    from += fetchCount;
+  }
+  return allRows;
 };
 
 const purgeDeletedCardInSupabase = async (areaId, cardNumber) => {
@@ -484,7 +929,8 @@ const migrateToSupabase = async () => {
       banned: !!c["방문금지"],
       car_id: String(c["차량"] || ""),
       assignment_date: toIsoDate(c["배정날짜"]),
-      invite: !!c["초대장"]
+      invite: !!c["초대장"],
+      regular_worker: c["정기방문자"] || null
     })).filter(c => c.area_id && c.card_number);
     console.log("Processed cards:", cards);
     if (cards.length) {
@@ -635,15 +1081,15 @@ const migrateToSheets = async () => {
   try {
     if (!supabaseClient) throw new Error("Supabase 클라이언트가 초기화되지 않았습니다.");
 
-    const { data: areas } = await supabaseClient.from("areas").select("*");
-    const { data: cards } = await supabaseClient.from("cards").select("*");
-    const { data: deletedCards } = await supabaseClient.from("deleted_cards").select("*");
-    const { data: evangelists } = await supabaseClient.from("evangelists").select("*");
-    const { data: completions } = await supabaseClient.from("completions").select("*");
-    const { data: visits } = await supabaseClient.from("visits").select("*").order("visit_date", { ascending: false });
-    const { data: assignments } = await supabaseClient.from("car_assignments").select("*");
-    const { data: volunteerWeeks } = await supabaseClient.from("volunteer_weeks").select("*");
-    const { data: inviteCampaign } = await supabaseClient.from("invite_campaign").select("*");
+    const areas = await fetchAllRowsFromSupabase("areas");
+    const cards = await fetchAllRowsFromSupabase("cards");
+    const deletedCards = await fetchAllRowsFromSupabase("deleted_cards");
+    const evangelists = await fetchAllRowsFromSupabase("evangelists");
+    const completions = await fetchAllRowsFromSupabase("completions");
+    const visits = await fetchAllRowsFromSupabase("visits", { orderColumn: "visit_date", ascending: false });
+    const assignments = await fetchAllRowsFromSupabase("car_assignments");
+    const volunteerWeeks = await fetchAllRowsFromSupabase("volunteer_weeks");
+    const inviteCampaign = await fetchAllRowsFromSupabase("invite_campaign");
 
     const payload = {
       areas: (areas || []).map(a => ({
@@ -742,18 +1188,21 @@ const loadData = async () => {
   try {
     if (supabaseClient) {
       try {
-        const { data: areas, error: areaError } = await supabaseClient.from("areas").select("*");
-        if (areaError) throw areaError;
+        const areas = await fetchAllRowsFromSupabase("areas");
 
         if (areas && areas.length > 0) {
-          const { data: cards, error: cardsError } = await supabaseClient.from("cards").select("*");
-          if (cardsError) console.error("Supabase load error (cards):", cardsError);
-          
-          const { data: evangelists } = await supabaseClient.from("evangelists").select("*");
-          const { data: assignments } = await supabaseClient.from("car_assignments").select("*").gte("date", toIsoDate(new Date()));
+          let cards = [];
+          try {
+            cards = await fetchAllRowsFromSupabase("cards");
+          } catch (cardsError) {
+            console.error("Supabase load error (cards):", cardsError);
+          }
+
+          const evangelists = await fetchAllRowsFromSupabase("evangelists");
+          const { data: assignments } = await supabaseClient.from("car_assignments").select("*").gte("date", todayISO());
           const { data: inviteCampaign } = await supabaseClient.from("invite_campaign").select("*").order("created_at", { ascending: false }).limit(1);
-          const { data: completions } = await supabaseClient.from("completions").select("*");
-          const { data: deletedCards } = await supabaseClient.from("deleted_cards").select("*").order("deleted_at", { ascending: false });
+          const completions = await fetchAllRowsFromSupabase("completions");
+          const deletedCards = await fetchAllRowsFromSupabase("deleted_cards", { orderColumn: "deleted_at", ascending: false });
 
           updateAppTitle();
 
@@ -764,6 +1213,7 @@ const loadData = async () => {
             id: c.id,
             "구역번호": c.area_id, "카드번호": c.card_number, "주소": c.address,
             "상세주소": c.detail_address, "정보": c.memo, "읍면동": c.town,
+            "정기방문자": c.regular_worker,
             "최근방문일": c.recent_visit_date, "이전봉사일": c.prev_visit_date,
             "만남": c.meet, "부재": c.absent, "재방": c.revisit, "연구": c.study,
             "6개월": c.six_months, "방문금지": c.banned, "차량": c.car_id, "배정날짜": c.assignment_date,
@@ -796,7 +1246,11 @@ const loadData = async () => {
             "구역번호": c.area_id, "시작날짜": c.start_date, "완료날짜": c.end_date, "인도자": c.leader
           }));
 
-          const { data: visits } = await supabaseClient.from("visits").select("*").order("visit_date", { ascending: false }).limit(1000);
+          const visits = await fetchAllRowsFromSupabase("visits", {
+            orderColumn: "visit_date",
+            ascending: false,
+            maxRows: 3000
+          });
           state.data.visits = (visits || []).map(v => ({
             id: v.id,
             "구역번호": v.area_id, "카드번호": v.card_number, "방문날짜": v.visit_date,

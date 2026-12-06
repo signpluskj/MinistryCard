@@ -65,7 +65,18 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+  border-radius: 8px;
   z-index: 1001;
+}
+
+.menu-button:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.menu-button.volunteer-shortcut svg {
+  display: block;
+  width: 24px;
+  height: 24px;
 }
 
 .header-right {
@@ -3631,6 +3642,12 @@ button.secondary {
   transition: all 0.15s ease;
 }
 
+.admin-card-icon-btn.insert-btn:hover {
+  background: #ecfdf5;
+  border-color: #10b981;
+  transform: scale(1.06);
+}
+
 .admin-card-icon-btn.edit-btn:hover {
   background: #eff6ff;
   border-color: #3b82f6;
@@ -3641,6 +3658,121 @@ button.secondary {
   background: #fef2f2;
   border-color: #ef4444;
   transform: scale(1.06);
+}
+
+.card-next-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: #334155;
+  margin-top: -4px;
+}
+
+.card-next-hint-btn {
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 999px;
+  border: 1px solid #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+  cursor: pointer;
+}
+
+.card-next-hint-btn:hover {
+  background: #dbeafe;
+}
+
+.card-number-change-box {
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.card-number-change-box.info-mode {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e3a8a;
+}
+
+.card-number-change-box.warn-mode {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #78350f;
+}
+
+.card-number-change-box.error-mode {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+
+.card-change-title {
+  font-weight: 700;
+}
+
+.card-change-sub {
+  font-size: 12px;
+  opacity: 0.9;
+}
+
+.card-change-check,
+.card-change-radio {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.card-change-check input,
+.card-change-radio input {
+  margin-top: 2px;
+  width: auto;
+  flex-shrink: 0;
+}
+
+.card-change-radios {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.card-shift-preview {
+  max-height: 112px;
+  overflow-y: auto;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 6px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: #1e293b;
+}
+
+.card-shift-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.card-shift-primary-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1d4ed8;
 }
 
 /* ===================================================

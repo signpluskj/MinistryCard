@@ -367,7 +367,7 @@ const renderAdminCompletions = () => {
 // ===================================================
 // 2. 구역카드 관리 (Admin Cards Management) 전면 개선
 // ===================================================
-const openCardEditModal = (card = null, defaultAreaId = "") => {
+const openCardEditModal = (card = null, defaultAreaId = "", options = {}) => {
   const isNew = !card;
   const overlay = document.createElement("div");
   overlay.className = "area-overlay";
@@ -375,52 +375,57 @@ const openCardEditModal = (card = null, defaultAreaId = "") => {
 
   const content = document.createElement("div");
   content.className = "area-overlay-content";
-  content.style.maxWidth = "420px";
+  content.style.maxWidth = "440px";
   content.style.margin = "auto";
   content.style.borderRadius = "12px";
 
   const areaIds = Object.keys(groupCardsByArea()).sort((a, b) => compareAreaIds(a, b, state.areaOrder));
   const currentAreaId = card ? String(card["구역번호"] || "") : defaultAreaId || (areaIds[0] || "");
-  const cardNo = card ? String(card["카드번호"] || "") : "";
+  const cardNo = card ? String(card["카드번호"] || "") : String(options.defaultCardNo || "");
+  const isInsertShortcut = isNew && Boolean(options.defaultCardNo);
+
+  const modalTitleText = isInsertShortcut
+    ? `새 구역카드 중간 삽입 (${currentAreaId} - ${cardNo})`
+    : isNew
+    ? "새 구역카드 등록"
+    : `구역카드 수정 (${currentAreaId} - ${cardNo})`;
 
   content.innerHTML = `
     <div class="area-overlay-header">
-      <span>${isNew ? "새 구역카드 등록" : `구역카드 수정 (${currentAreaId} - ${cardNo})`}</span>
+      <span>${escapeHtml(modalTitleText)}</span>
       <button class="icon-button modal-close-btn" type="button">✕</button>
     </div>
     <div class="panel-body" style="padding: 16px; display: flex; flex-direction: column; gap: 10px;">
       <div style="display: flex; gap: 8px;">
         <label class="field" style="flex: 1;">
           <span>구역번호</span>
-          ${isNew ? `
-            <input type="text" id="modal-card-area" value="${currentAreaId}" placeholder="예: 101" list="modal-card-area-list" />
-            <datalist id="modal-card-area-list">
-              ${areaIds.map(a => `<option value="${a}">`).join("")}
-            </datalist>
-          ` : `
-            <input type="text" id="modal-card-area" value="${currentAreaId}" readonly style="background: #f1f5f9;" />
-          `}
+          <input type="text" id="modal-card-area" value="${escapeAttr(currentAreaId)}" placeholder="예: 101" list="modal-card-area-list" />
+          <datalist id="modal-card-area-list">
+            ${areaIds.map((a) => `<option value="${escapeAttr(a)}">`).join("")}
+          </datalist>
         </label>
         <label class="field" style="flex: 1;">
           <span>카드번호</span>
-          <input type="text" id="modal-card-num" value="${cardNo}" ${!isNew ? "readonly style='background: #f1f5f9;'" : "placeholder='예: 1, 101-1'"} />
+          <input type="text" id="modal-card-num" value="${escapeAttr(cardNo)}" placeholder="예: 1, 101-1" />
         </label>
       </div>
+      ${isNew ? `<div id="modal-card-next-hint" class="card-next-hint hidden"></div>` : ""}
+      <div id="modal-card-number-notice" class="card-number-change-box hidden"></div>
       <label class="field">
         <span>읍면동</span>
-        <input type="text" id="modal-card-town" value="${card ? (card["읍면동"] || "") : ""}" placeholder="예: 퇴계동, 신동" />
+        <input type="text" id="modal-card-town" value="${escapeAttr(card ? (card["읍면동"] || "") : "")}" placeholder="예: 퇴계동, 신동" />
       </label>
       <label class="field">
         <span>주소</span>
-        <input type="text" id="modal-card-addr" value="${card ? (card["주소"] || "") : ""}" placeholder="도로명 또는 지번 주소" />
+        <input type="text" id="modal-card-addr" value="${escapeAttr(card ? (card["주소"] || "") : "")}" placeholder="도로명 또는 지번 주소" />
       </label>
       <label class="field">
         <span>상세주소</span>
-        <input type="text" id="modal-card-detail" value="${card ? (card["상세주소"] || "") : ""}" placeholder="동/호수, 건물명 등" />
+        <input type="text" id="modal-card-detail" value="${escapeAttr(card ? (card["상세주소"] || "") : "")}" placeholder="동/호수, 건물명 등" />
       </label>
       <label class="field">
         <span>정보 / 메모</span>
-        <input type="text" id="modal-card-memo" value="${card ? (card["정보"] || "") : ""}" placeholder="특이사항, 메모" />
+        <input type="text" id="modal-card-memo" value="${escapeAttr(card ? (card["정보"] || "") : "")}" placeholder="특이사항, 메모" />
       </label>
       <div style="margin-top: 4px;">
         <span style="font-size: 12px; font-weight: 700; color: #475569; display: block; margin-bottom: 6px;">특수 상태 설정</span>
@@ -449,13 +454,235 @@ const openCardEditModal = (card = null, defaultAreaId = "") => {
   overlay.appendChild(content);
   document.body.appendChild(overlay);
 
+  const areaInput = content.querySelector("#modal-card-area");
+  const numInput = content.querySelector("#modal-card-num");
+  const noticeBox = content.querySelector("#modal-card-number-notice");
+  const nextHintBox = content.querySelector("#modal-card-next-hint");
+
+  let autoShiftChecked = Boolean(options.autoShift);
+  let lastAutoShiftKey = isInsertShortcut ? `${currentAreaId}::${cardNo}` : "";
+  let editCollisionMode = "none";
+  let lastEditTargetKey = `${currentAreaId}::${cardNo}`;
+
+  const renderShiftPreviewList = (changes) => {
+    if (!changes || !changes.length) return "";
+    const itemsHtml = changes
+      .map((ch) => {
+        const sameArea = ch.fromArea === ch.toArea;
+        const fromLabel = sameArea ? ch.fromCard : `${ch.fromArea} ${ch.fromCard}`;
+        const toLabel = sameArea ? ch.toCard : `${ch.toArea} ${ch.toCard}`;
+        const tag = ch.isPrimary ? ` <span class="card-shift-primary-tag">현재 카드</span>` : "";
+        return `<div class="card-shift-preview-row">${escapeHtml(fromLabel)} → <b>${escapeHtml(toLabel)}</b>${tag}</div>`;
+      })
+      .join("");
+    return `<div class="card-shift-preview">${itemsHtml}</div>`;
+  };
+
+  const updateNextHint = () => {
+    if (!isNew || !nextHintBox) return;
+    const areaVal = areaInput.value.trim();
+    if (!areaVal) {
+      nextHintBox.classList.add("hidden");
+      return;
+    }
+    const areaCards = (state.data.cards || []).filter(
+      (c) => String(c["구역번호"] || "").trim() === areaVal
+    );
+    const nextNum = getNextCardNumber(areaCards, areaVal);
+    if (!nextNum) {
+      nextHintBox.classList.add("hidden");
+      return;
+    }
+    nextHintBox.classList.remove("hidden");
+    nextHintBox.innerHTML = `
+      <span>끝번호 이어쓰기:</span>
+      <button type="button" class="card-next-hint-btn">${escapeHtml(nextNum)}</button>
+      <span style="color:#64748b;">(중간 번호 입력 시 아래 번호 자동 +1)</span>
+    `;
+    nextHintBox.querySelector(".card-next-hint-btn").onclick = () => {
+      numInput.value = nextNum;
+      updateNumberNotice();
+    };
+  };
+
+  const updateNumberNotice = () => {
+    const targetArea = areaInput.value.trim();
+    const targetNum = numInput.value.trim();
+    const allCards = state.data.cards || [];
+
+    if (!targetArea || !targetNum) {
+      noticeBox.classList.add("hidden");
+      noticeBox.innerHTML = "";
+      return;
+    }
+
+    if (isNew) {
+      const targetKey = `${targetArea}::${targetNum}`;
+      const plan = buildInsertCardShiftPlan(allCards, targetArea, targetNum);
+
+      if (targetKey !== lastAutoShiftKey) {
+        // 기존 번호와 충돌하면 자동으로 밀기 체크, 빈 번호면 체크 해제
+        autoShiftChecked = plan.exactExists && plan.canShift;
+        lastAutoShiftKey = targetKey;
+      }
+
+      if (plan.exactExists) {
+        noticeBox.classList.remove("hidden", "info-mode", "warn-mode", "error-mode");
+        if (plan.canShift) {
+          noticeBox.classList.add("warn-mode");
+          noticeBox.innerHTML = `
+            <div class="card-change-title">⚠️ '${escapeHtml(targetArea)} - ${escapeHtml(targetNum)}' 번호가 이미 존재합니다.</div>
+            <label class="card-change-check">
+              <input type="checkbox" id="modal-card-autoshift" ${autoShiftChecked ? "checked" : ""} />
+              <span><b>${escapeHtml(targetNum)}</b>부터 아래 카드 <b>${plan.displayChanges.length}장</b>의 번호를 +1씩 자동 변경하고 삽입</span>
+            </label>
+            <div class="card-change-sub">연결된 모든 방문내역의 카드번호도 함께 자동 변경됩니다.</div>
+            ${autoShiftChecked ? renderShiftPreviewList(plan.displayChanges) : ""}
+          `;
+          const chk = noticeBox.querySelector("#modal-card-autoshift");
+          if (chk) {
+            chk.onchange = () => {
+              autoShiftChecked = chk.checked;
+              updateNumberNotice();
+            };
+          }
+        } else {
+          noticeBox.classList.add("error-mode");
+          noticeBox.innerHTML = `
+            <div class="card-change-title">🚫 '${escapeHtml(targetArea)} - ${escapeHtml(targetNum)}' 번호가 이미 존재합니다.</div>
+            <div class="card-change-sub">${escapeHtml(plan.reason || "다른 카드번호를 입력해 주세요.")}</div>
+          `;
+        }
+        return;
+      }
+
+      // 빈 번호지만 뒤에 같은 시리즈 번호가 존재하는 경우(중간 빈칸)
+      if (plan.canShift && plan.displayChanges.length > 0) {
+        noticeBox.classList.remove("hidden", "info-mode", "warn-mode", "error-mode");
+        noticeBox.classList.add("info-mode");
+        noticeBox.innerHTML = `
+          <div class="card-change-title">ℹ️ 비어 있는 번호입니다. 그대로 등록하거나 아래 번호를 밀 수 있습니다.</div>
+          <label class="card-change-check">
+            <input type="checkbox" id="modal-card-autoshift" ${autoShiftChecked ? "checked" : ""} />
+            <span>아래 카드 <b>${plan.displayChanges.length}장</b>의 번호도 +1씩 자동 변경 (방문내역 포함)</span>
+          </label>
+          ${autoShiftChecked ? renderShiftPreviewList(plan.displayChanges) : ""}
+        `;
+        const chk = noticeBox.querySelector("#modal-card-autoshift");
+        if (chk) {
+          chk.onchange = () => {
+            autoShiftChecked = chk.checked;
+            updateNumberNotice();
+          };
+        }
+        return;
+      }
+
+      noticeBox.classList.add("hidden");
+      noticeBox.innerHTML = "";
+      return;
+    }
+
+    // 기존 카드 수정 모드
+    const targetKey = `${targetArea}::${targetNum}`;
+    if (targetKey !== lastEditTargetKey) {
+      editCollisionMode = "none";
+      lastEditTargetKey = targetKey;
+    }
+
+    const movePlan = buildEditCardMovePlan(
+      allCards,
+      currentAreaId,
+      cardNo,
+      targetArea,
+      targetNum,
+      editCollisionMode
+    );
+
+    if (!movePlan.changed) {
+      noticeBox.classList.add("hidden");
+      noticeBox.innerHTML = "";
+      return;
+    }
+
+    noticeBox.classList.remove("hidden", "info-mode", "warn-mode", "error-mode");
+
+    if (!movePlan.collision) {
+      noticeBox.classList.add("info-mode");
+      noticeBox.innerHTML = `
+        <div class="card-change-title">🔄 카드번호 변경: ${escapeHtml(currentAreaId)} - ${escapeHtml(cardNo)} → <b>${escapeHtml(targetArea)} - ${escapeHtml(targetNum)}</b></div>
+        <div class="card-change-sub">연결된 모든 방문내역의 구역번호·카드번호도 함께 변경됩니다.</div>
+      `;
+      return;
+    }
+
+    // 기존 카드 수정 시 대상 번호 중복 충돌
+    noticeBox.classList.add("warn-mode");
+    const shiftOptionPlan = movePlan.canShift
+      ? buildEditCardMovePlan(allCards, currentAreaId, cardNo, targetArea, targetNum, "shift")
+      : null;
+
+    let shiftLabel = "중간 끼워넣기 (영향받는 번호 자동 조정)";
+    if (shiftOptionPlan && shiftOptionPlan.valid) {
+      const otherCount = Math.max(0, shiftOptionPlan.displayChanges.length - 1);
+      shiftLabel = `중간 끼워넣기 (다른 카드 ${otherCount}장 번호 자동 밀기/당기기)`;
+    }
+
+    noticeBox.innerHTML = `
+      <div class="card-change-title">⚠️ '${escapeHtml(targetArea)} - ${escapeHtml(targetNum)}' 번호가 이미 존재합니다.</div>
+      <div class="card-change-radios">
+        <label class="card-change-radio">
+          <input type="radio" name="modal-collision-mode" value="none" ${editCollisionMode === "none" ? "checked" : ""} />
+          <span>변경 안 함 (다른 번호 직접 입력)</span>
+        </label>
+        <label class="card-change-radio">
+          <input type="radio" name="modal-collision-mode" value="swap" ${editCollisionMode === "swap" ? "checked" : ""} />
+          <span>번호 맞바꾸기 (교환): <b>${escapeHtml(cardNo)} ↔ ${escapeHtml(targetNum)}</b></span>
+        </label>
+        ${
+          movePlan.canShift
+            ? `
+          <label class="card-change-radio">
+            <input type="radio" name="modal-collision-mode" value="shift" ${editCollisionMode === "shift" ? "checked" : ""} />
+            <span>${escapeHtml(shiftLabel)}</span>
+          </label>
+        `
+            : ""
+        }
+      </div>
+      ${
+        movePlan.valid && movePlan.displayChanges.length > 0
+          ? `<div class="card-change-sub">연결된 모든 방문내역도 각 카드와 함께 자동 변경됩니다.</div>${renderShiftPreviewList(movePlan.displayChanges)}`
+          : ""
+      }
+    `;
+
+    noticeBox.querySelectorAll('input[name="modal-collision-mode"]').forEach((radio) => {
+      radio.onchange = () => {
+        editCollisionMode = radio.value;
+        updateNumberNotice();
+      };
+    });
+  };
+
+  areaInput.oninput = () => {
+    updateNextHint();
+    updateNumberNotice();
+  };
+  numInput.oninput = () => {
+    updateNumberNotice();
+  };
+
+  updateNextHint();
+  updateNumberNotice();
+
   const closeModal = () => overlay.remove();
   content.querySelector(".modal-close-btn").onclick = closeModal;
   content.querySelector("#modal-card-cancel").onclick = closeModal;
 
   content.querySelector("#modal-card-save").onclick = async () => {
-    const targetArea = content.querySelector("#modal-card-area").value.trim();
-    const targetNum = content.querySelector("#modal-card-num").value.trim();
+    const targetArea = areaInput.value.trim();
+    const targetNum = numInput.value.trim();
     if (!targetArea) {
       alert("구역번호를 입력해 주세요.");
       return;
@@ -465,9 +692,61 @@ const openCardEditModal = (card = null, defaultAreaId = "") => {
       return;
     }
 
-    const payload = {
-      area_id: String(targetArea),
-      card_number: String(targetNum),
+    const allCards = state.data.cards || [];
+
+    // 저장 전 검증 및 사용자 확인
+    if (isNew) {
+      const plan = buildInsertCardShiftPlan(allCards, targetArea, targetNum);
+      if (plan.exactExists && !autoShiftChecked) {
+        alert("이미 존재하는 카드번호입니다. 다른 번호를 입력하거나 '+1씩 자동 변경하고 삽입'을 선택해 주세요.");
+        return;
+      }
+      if (autoShiftChecked && !plan.canShift) {
+        alert(plan.reason || "자동 번호 밀기를 진행할 수 없습니다.");
+        return;
+      }
+      if (autoShiftChecked && plan.displayChanges.length > 0) {
+        const first = plan.displayChanges[0];
+        const last = plan.displayChanges[plan.displayChanges.length - 1];
+        const rangeText =
+          plan.displayChanges.length === 1
+            ? `${first.fromCard} → ${first.toCard}`
+            : `${first.fromCard} → ${first.toCard} ~ ${last.fromCard} → ${last.toCard}`;
+        if (
+          !confirm(
+            `구역 '${targetArea}'에 새 카드 '${targetNum}'을(를) 삽입합니다.\n\n기존 카드 ${plan.displayChanges.length}장(${rangeText})과 연결된 모든 방문내역의 번호가 +1씩 자동 변경됩니다.\n진행할까요?`
+          )
+        ) {
+          return;
+        }
+      }
+    } else if (targetArea !== currentAreaId || targetNum !== cardNo) {
+      const movePlan = buildEditCardMovePlan(
+        allCards,
+        currentAreaId,
+        cardNo,
+        targetArea,
+        targetNum,
+        editCollisionMode
+      );
+      if (!movePlan.valid) {
+        alert(movePlan.reason || "카드번호를 변경할 수 없습니다.");
+        return;
+      }
+      let confirmMsg = "";
+      if (!movePlan.collision) {
+        confirmMsg = `구역카드 번호를 '${currentAreaId} - ${cardNo}'에서 '${targetArea} - ${targetNum}'(으)로 변경합니다.\n연결된 모든 방문내역의 번호도 함께 변경됩니다.\n진행할까요?`;
+      } else if (editCollisionMode === "swap") {
+        confirmMsg = `'${currentAreaId} - ${cardNo}' 카드와 '${targetArea} - ${targetNum}' 카드의 번호(방문내역 포함)를 서로 맞바꿉니다.\n진행할까요?`;
+      } else {
+        confirmMsg = `'${currentAreaId} - ${cardNo}' 카드를 '${targetArea} - ${targetNum}'(으)로 이동하고, 영향받는 카드 총 ${movePlan.displayChanges.length}장(방문내역 포함)의 번호를 자동 조정합니다.\n진행할까요?`;
+      }
+      if (!confirm(confirmMsg)) {
+        return;
+      }
+    }
+
+    const fields = {
       town: content.querySelector("#modal-card-town").value.trim(),
       address: content.querySelector("#modal-card-addr").value.trim(),
       detail_address: content.querySelector("#modal-card-detail").value.trim(),
@@ -475,9 +754,7 @@ const openCardEditModal = (card = null, defaultAreaId = "") => {
       revisit: content.querySelector("#modal-card-revisit").checked,
       study: content.querySelector("#modal-card-study").checked,
       six_months: content.querySelector("#modal-card-six").checked,
-      banned: content.querySelector("#modal-card-banned").checked,
-      meet: card ? !!card["만남"] : false,
-      absent: card ? !!card["부재"] : false
+      banned: content.querySelector("#modal-card-banned").checked
     };
 
     closeModal();
@@ -485,17 +762,43 @@ const openCardEditModal = (card = null, defaultAreaId = "") => {
     try {
       if (!supabaseClient) throw new Error("Supabase 클라이언트가 초기화되지 않았습니다.");
 
-      const { error } = await supabaseClient
-        .from("cards")
-        .upsert(payload, { onConflict: "area_id, card_number" });
+      const result = await saveCardWithNumberManagementInSupabase({
+        isNew,
+        oldArea: currentAreaId,
+        oldCard: cardNo,
+        targetArea,
+        targetCard: targetNum,
+        fields,
+        autoShift: isNew ? autoShiftChecked : false,
+        collisionMode: isNew ? "none" : editCollisionMode,
+        onProgress: (msg) => setLoading(true, msg)
+      });
 
-      if (error) throw error;
+      if (result.numberChanged) {
+        state.selectedCard = null;
+        state.selectedCards = [];
+        state.editingVisit = null;
+      }
 
       await loadData();
       renderAreas();
       renderCards();
       renderAdminCards();
-      setStatus(`구역 ${targetArea}의 카드 ${targetNum}이(가) 저장되었습니다.`);
+      if (typeof renderMyCarInfo === "function") {
+        renderMyCarInfo();
+      }
+
+      if (isNew && result.shiftedCount > 0) {
+        setStatus(`구역 ${targetArea}에 카드 ${targetNum}이(가) 삽입되었습니다. (기존 카드 ${result.shiftedCount}장 및 방문내역 번호 자동 변경)`);
+      } else if (!isNew && result.numberChanged) {
+        if (result.shiftedCount > 0) {
+          setStatus(`카드번호가 변경되었습니다. (총 ${result.shiftedCount + 1}장 및 방문내역 반영)`);
+        } else {
+          setStatus(`카드번호가 ${currentAreaId} ${cardNo} → ${targetArea} ${targetNum}(으)로 변경되었습니다. (방문내역 포함)`);
+        }
+      } else {
+        setStatus(`구역 ${targetArea}의 카드 ${targetNum}이(가) 저장되었습니다.`);
+      }
     } catch (err) {
       console.error(err);
       alert("저장에 실패했습니다: " + err.message);
@@ -737,6 +1040,7 @@ const renderAdminCards = () => {
               ${isStd ? '<span class="badge badge-study">연구</span>' : ""}
               ${isRev ? '<span class="badge badge-revisit">재방</span>' : ""}
               ${isSix ? '<span class="badge badge-sixmonths">6개월</span>' : ""}
+              <button type="button" class="admin-card-icon-btn insert-btn" title="이 번호에 새 카드 삽입 (아래 번호 +1)">➕</button>
               <button type="button" class="admin-card-icon-btn edit-btn" title="수정">✏️</button>
               <button type="button" class="admin-card-icon-btn delete-btn" title="삭제">🗑️</button>
             </div>
@@ -755,6 +1059,15 @@ const renderAdminCards = () => {
             <a href="${googleUrl}" target="_blank" rel="noopener noreferrer">구글</a>
           </div>
         `;
+
+        // 중간 삽입 아이콘 클릭 이벤트 (현재 번호에 새 카드 삽입, 기존 번호부터 +1)
+        cardRow.querySelector(".insert-btn").onclick = (e) => {
+          e.stopPropagation();
+          openCardEditModal(null, areaId, {
+            defaultCardNo: cardNo,
+            autoShift: true
+          });
+        };
 
         // 수정 아이콘 클릭 이벤트
         cardRow.querySelector(".edit-btn").onclick = (e) => {

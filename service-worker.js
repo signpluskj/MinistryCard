@@ -1,10 +1,18 @@
-const CACHE_NAME = "ministry-card-v2";
+const CACHE_NAME = "ministry-card-v3";
 const ASSETS = [
   "./",
   "index.html",
   "styles.css",
-  "app.js",
   "config.js",
+  "app.utils.js",
+  "app.data.js",
+  "app.cards.js",
+  "app.js",
+  "app.admin.js",
+  "app.service.js",
+  "app.auth.js",
+  "app.ui.js",
+  "app.events.js",
   "manifest.json",
   "icons/visit-house-192.svg",
   "icons/visit-house-512.svg"

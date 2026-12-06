@@ -406,39 +406,48 @@ const renderCards = () => {
           setLoading(true, "카드를 삭제하는 중...");
 
           if (supabaseClient) {
-            try {
-              await deleteCardInSupabase(areaId, cardNumber);
-            } catch (supaErr) {
-              console.warn("Supabase delete failed (non-critical):", supaErr);
+            await deleteCardInSupabase(areaId, cardNumber);
+          } else {
+            const res = await apiRequest("deleteCard", {
+              areaId,
+              cardNumber
+            });
+            if (!res.success) {
+              alert(res.message || "구역카드 삭제에 실패했습니다.");
+              return;
             }
           }
-
-          const res = await apiRequest("deleteCard", {
-            areaId,
-            cardNumber
-          });
-          if (!res.success) {
-            alert(res.message || "구역카드 삭제에 실패했습니다.");
-            return;
-          }
-          await loadData();          renderAreas();
+          state.selectedCard = null;
+          state.editingVisit = null;
+          await loadData();
+          renderAreas();
           renderCards();
           renderAdminPanel();
           setStatus("구역카드가 삭제되었습니다.");
         } catch (e) {
-          alert("구역카드 삭제 중 오류가 발생했습니다.");
+          alert("구역카드 삭제 중 오류가 발생했습니다: " + (e.message || e));
         } finally {
           setLoading(false);
         }
       });
     }
-    if (state.selectedCard && card["카드번호"] === state.selectedCard["카드번호"]) {
+    if (
+      state.selectedCard &&
+      String(card["구역번호"]) === String(state.selectedCard["구역번호"]) &&
+      String(card["카드번호"]) === String(state.selectedCard["카드번호"])
+    ) {
       const oneYearAgo = new Date();
       oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
       const normalizeId = (v) =>
         String(v == null ? "" : v).trim().replace(/\s+/g, "");
+      const cardAreaId = normalizeId(card["구역번호"]);
       const cardId = normalizeId(card["카드번호"]);
       const allRows = (state.data.visits || []).filter((row) => {
+        const rawArea = row["구역번호"] || row["areaId"] || "";
+        const rowAreaId = normalizeId(rawArea);
+        if (cardAreaId && rowAreaId && rowAreaId !== cardAreaId) {
+          return false;
+        }
         const rawCard =
           row["구역카드"] || row["카드번호"] || row["구역카드번호"] || "";
         const rowCardId = normalizeId(rawCard);
@@ -556,7 +565,8 @@ const renderCards = () => {
       }
       if (
         state.selectedCard &&
-        state.selectedCard["카드번호"] === card["카드번호"]
+        String(state.selectedCard["구역번호"]) === String(card["구역번호"]) &&
+        String(state.selectedCard["카드번호"]) === String(card["카드번호"])
       ) {
         state.selectedCard = null;
         elements.visitForm.classList.add("hidden");

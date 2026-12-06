@@ -1,8 +1,35 @@
+const VOLUNTEER_SHORTCUT_ICON_SVG = `
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+    <line x1="16" y1="2" x2="16" y2="6"></line>
+    <line x1="8" y1="2" x2="8" y2="6"></line>
+    <line x1="3" y1="10" x2="21" y2="10"></line>
+    <path d="M9 16l2 2 4-4"></path>
+  </svg>
+`;
+
+const updateMenuToggleButton = () => {
+  if (!elements.menuToggle) return;
+  if (!state.user || isLeader()) {
+    elements.menuToggle.textContent = "☰";
+    elements.menuToggle.title = "메뉴";
+    elements.menuToggle.setAttribute("aria-label", "메뉴");
+    elements.menuToggle.classList.remove("volunteer-shortcut");
+  } else {
+    elements.menuToggle.innerHTML = VOLUNTEER_SHORTCUT_ICON_SVG;
+    elements.menuToggle.title = "봉사 신청";
+    elements.menuToggle.setAttribute("aria-label", "봉사 신청");
+    elements.menuToggle.classList.add("volunteer-shortcut");
+  }
+};
+
 const updateMenuVisibility = () => {
   if (!state.user) return;
   const isAdm = isAdmin();
   const isLdr = isLeader();
   const isSuper = isSuperAdmin();
+
+  updateMenuToggleButton();
 
   const menu = elements.sideMenu || document.querySelector(".side-menu");
   if (!menu) return;
@@ -160,7 +187,10 @@ window.logout = () => {
     window.localStorage.removeItem("mcUser");
   } catch (e) {}
   if (elements.userInfo) elements.userInfo.textContent = "";
-  if (elements.menuToggle) elements.menuToggle.classList.add("hidden");
+  if (elements.menuToggle) {
+    elements.menuToggle.classList.add("hidden");
+    updateMenuToggleButton();
+  }
   if (elements.dashboard) elements.dashboard.classList.add("hidden");
   if (elements.loginPanel) elements.loginPanel.classList.remove("hidden");
   if (elements.nameInput) elements.nameInput.value = "";

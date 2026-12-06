@@ -3798,7 +3798,7 @@ const normalizeVisitDateText = (value) => {
   if (!value) {
     return "";
   }
-  const d = toISODate(value);
+  const d = parseVisitDate(value);
   if (!d) {
     return "";
   }
@@ -3952,12 +3952,14 @@ const renderAreas = () => {
           ? isSameDay(areaInfo["시작날짜"], today)
           : false;
       const inviteInfo = state.inviteCampaign;
+      const areaStartIso =
+        areaInfo && areaInfo["시작날짜"] ? toISODate(areaInfo["시작날짜"]) : "";
       const isInviteArea =
         inviteInfo &&
         inviteInfo.startDate &&
         inProgress &&
-        startText &&
-        startText >= inviteInfo.startDate;
+        areaStartIso &&
+        areaStartIso >= inviteInfo.startDate;
       const range = isComplete || hasDone ? doneText || startText : startText || doneText;
       const isKsl = isKslArea(areaId);
       if (isComplete || hasDone) {
@@ -4345,6 +4347,7 @@ const exportToExcel = async () => {
     const tables = [
       { name: "areas", label: "구역정보" },
       { name: "cards", label: "구역카드" },
+      { name: "deleted_cards", label: "삭제카드" },
       { name: "visits", label: "방문기록" },
       { name: "evangelists", label: "전도인명단" },
       { name: "car_assignments", label: "차량배정" },
@@ -4356,8 +4359,10 @@ const exportToExcel = async () => {
     const wb = XLSX.utils.book_new();
 
     for (const table of tables) {
-      const { data, error } = await supabaseClient.from(table.name).select("*");
-      if (error) {
+      let data = [];
+      try {
+        data = await fetchAllRowsFromSupabase(table.name);
+      } catch (error) {
         console.warn(`Table ${table.name} backup error:`, error);
         continue;
       }
@@ -4367,7 +4372,7 @@ const exportToExcel = async () => {
       }
     }
 
-    const fileName = `MinistryCard_Backup_${new Date().toISOString().split("T")[0]}.xlsx`;
+    const fileName = `MinistryCard_Backup_${todayISO()}.xlsx`;
     XLSX.writeFile(wb, fileName);
     setStatus("데이터 백업이 완료되었습니다.");
   } catch (err) {

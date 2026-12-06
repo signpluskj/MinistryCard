@@ -43,6 +43,13 @@ if (elements.appTitle) {
 if (elements.menuToggle) {
   elements.menuToggle.addEventListener("click", (e) => {
     e.stopPropagation();
+    if (!state.user) return;
+    if (!isLeader()) {
+      state.currentMenu = "volunteer";
+      closeAllPopups();
+      openVolunteerOverlay();
+      return;
+    }
     showOverlay(elements.sideMenu);
   });
 }
@@ -570,9 +577,7 @@ if (elements.evangelistList) {
         if (state.user && state.user.name === originalName) {
           state.user.name = newName;
           state.user.role = payload.role;
-          if (payload.role === "최고관리자") {
-            state.isSuperAdmin = true;
-          }
+          state.isSuperAdmin = payload.role === "최고관리자";
           if (elements.userInfo) {
             elements.userInfo.textContent = `${state.user.name} (${state.user.role})`;
           }
@@ -931,13 +936,10 @@ if (elements.deletedCardList) {
         try {
           setLoading(true, "삭제된 카드를 복원하는 중...");
 
-          if (supabaseClient) {
-            try {
-              await restoreDeletedCardInSupabase(areaId, cardNumber);
-            } catch (supaErr) {
-              console.warn("Supabase restore failed:", supaErr);
-            }
+          if (!supabaseClient) {
+            throw new Error("Supabase 클라이언트가 초기화되지 않았습니다.");
           }
+          await restoreDeletedCardInSupabase(areaId, cardNumber);
 
           await loadData();
           renderAreas();
@@ -945,7 +947,8 @@ if (elements.deletedCardList) {
           renderAdminPanel();
           setStatus("삭제된 카드가 복원되었습니다.");
         } catch (e) {
-          alert("삭제 카드 복원 중 오류가 발생했습니다.");
+          console.error("Supabase restore failed:", e);
+          alert("삭제 카드 복원 중 오류가 발생했습니다: " + (e.message || e));
         } finally {
           setLoading(false);
         }
@@ -960,19 +963,17 @@ if (elements.deletedCardList) {
         try {
           setLoading(true, "삭제된 카드를 영구 삭제하는 중...");
 
-          if (supabaseClient) {
-            try {
-              await purgeDeletedCardInSupabase(areaId, cardNumber);
-            } catch (supaErr) {
-              console.warn("Supabase purge failed:", supaErr);
-            }
+          if (!supabaseClient) {
+            throw new Error("Supabase 클라이언트가 초기화되지 않았습니다.");
           }
+          await purgeDeletedCardInSupabase(areaId, cardNumber);
 
           await loadData();
           renderAdminPanel();
           setStatus("삭제된 카드가 영구 삭제되었습니다.");
         } catch (e) {
-          alert("삭제 카드 영구 삭제 중 오류가 발생했습니다.");
+          console.error("Supabase purge failed:", e);
+          alert("삭제 카드 영구 삭제 중 오류가 발생했습니다: " + (e.message || e));
         } finally {
           setLoading(false);
         }
